@@ -30,6 +30,14 @@ document.addEventListener('DOMContentLoaded', function() {
                     tab.classList.remove('active');
                 });
                 document.getElementById(targetTabId).classList.add('active');
+
+                // 终端 iframe 延迟到首次进入终端页时再加载, 避免首页加载即恢复/抢占会话
+                if (targetTabId === 'term') {
+                    const termFrame = document.getElementById('term-container');
+                    if (termFrame && !termFrame.getAttribute('src')) {
+                        termFrame.src = termFrame.getAttribute('data-src') || '/terminal';
+                    }
+                }
             });
         });
     }

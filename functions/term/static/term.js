@@ -27,6 +27,7 @@ if (URL_CWD && !RC_CONFIG.cwd) { RC_CONFIG.cwd = URL_CWD; }
 let sessions = [];              // 全部会话
 let activeSession = null;       // 当前前台会话 (仅此会话持有 ws)
 let uidCounter = 0;
+let restorePromise = null;      // 会话恢复请求单飞: 防止重复调用建出重复条目
 
 // DOM 引用 (Code 页只提供 terminal/status, 其余为 null)
 const statusEl = document.getElementById(RC_CONFIG.statusId || 'status');
@@ -109,6 +110,7 @@ function buildSessionUI(cmd, existingSessionID) {
         retryTimer: null,
         pingTimer: null,
         manualClose: false,
+        userClosed: false,    // 用户点关闭 (区别于切换后台的 manualClose)
         needReplay: false,    // 一次性: fresh 空终端首次连接时向服务端请求画面回放, hello 后消费
         displacedDismissed: false,   // 凋亡态: 用户是否已关闭全屏卡片 (关闭后走工具条兜底入口)
         suppressData: false,        // 回放期间抑制 xterm 自动应答 (DA/DSR) 外发
@@ -182,13 +184,29 @@ function switchSession(session) {
     connectWs(session);
 }
 
+// 通知服务端终止会话。不能只依赖 WS close 帧: 后台会话切换时 WS 已断开,
+// 若只删本地 UI, 服务端进程会一直保活到 DETACH_TIMEOUT, 刷新后又"复活"。
+function notifyServerClose(session) {
+    if (!session.sessionID) { return; }
+    try {
+        fetch('/terminal/api/close', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ session: session.sessionID }),
+            keepalive: true
+        }).catch(function () { /* 服务端已结束/网络不可用: 无需处理 */ });
+    } catch (err) { /* ignore */ }
+}
+
 function closeSession(session) {
-    // 通知服务端终止会话 (杀进程 + 移出注册表)
+    // 双通道通知: 前台会话立即发 close 帧, 后台/断线会话走 HTTP 兜底
     if (session.ws && session.ws.readyState === 1) {
         try { session.ws.send(JSON.stringify({ type: 'close' })); } catch (err) { /* ignore */ }
     }
+    notifyServerClose(session);
     clearTimers(session);
     session.manualClose = true;
+    session.userClosed = true;
     if (session.ws) {
         try { session.ws.close(); } catch (err) { /* ignore */ }
         session.ws = null;
@@ -214,13 +232,16 @@ function closeSession(session) {
 // 页面加载时拉取服务端存活会话列表, 重建终端列表并重连恢复
 // (断线重连由 onclose 处理; 此处专门处理整页刷新: 前端 sessions 清空, 需向服务端重新询问)
 function restoreSessions() {
-    if (TERM_MODE === 'single' || EMBEDDED) { return; }
-    return fetch('/terminal/api/sessions')
+    if (TERM_MODE === 'single' || EMBEDDED) { return Promise.resolve(); }
+    if (restorePromise) { return restorePromise; }
+    restorePromise = fetch('/terminal/api/sessions')
         .then(function (res) { return res.json(); })
         .then(function (data) {
             const items = (data && data.sessions) || [];
             if (!items.length) { return; }
             items.forEach(function (it) {
+                // 严格按服务端 sessionID 去重: 恢复被并发触发/重复调用时不能建重复条目
+                if (sessions.some(function (s) { return s.sessionID === it.id; })) { return; }
                 const s = buildSessionUI(it.cmd, it.id);
                 s.needReplay = true;   // fresh 空终端: 首次连接请求服务端回放历史画面
                 sessions.push(s);
@@ -231,7 +252,9 @@ function restoreSessions() {
             if (target) { switchSession(target); }
             renderSidebar();
         })
-        .catch(function () { /* 拉取失败 (如服务未就绪) 静默, 用户可手动新建 */ });
+        .catch(function () { /* 拉取失败 (如服务未就绪) 静默, 用户可手动新建 */ })
+        .then(function () { restorePromise = null; });
+    return restorePromise;
 }
 
 // ---------------------------------------------------------------------------
@@ -399,6 +422,15 @@ function connectWs(session) {
 
 function handleControl(session, socket, obj) {
     if (obj.type === 'hello') {
+        // 用户已在 hello 到达前关闭: 服务端刚创建/接管的会话必须立刻回收,
+        // 否则该 WS 断开后服务端按 multi 策略保活, 变成无主 cmd 进程。
+        // 注意用 userClosed 而非 manualClose: 切后台也会置 manualClose,
+        // 那只是断开 WS 保活, 不能把仍在握手中的会话杀掉。
+        if (session.userClosed) {
+            try { socket.send(JSON.stringify({ type: 'close' })); } catch (err) { /* ignore */ }
+            try { socket.close(); } catch (err) { /* ignore */ }
+            return;
+        }
         session.sessionID = obj.session;
         session.needReplay = false;   // 一次性消费: 同页后续重连不再请求回放 (避免画面重复)
         if (session.suppressData) {
@@ -664,9 +696,7 @@ window.rcTerm = {
 };
 
 // 页面加载 → 恢复服务端仍存活的会话 (刷新不丢终端; single/embedded 不恢复)
-restoreSessions();
-
-// 带 ?cwd= 进入 (文件管理器「在终端中打开」) 且无会话可恢复时, 自动在指定目录开一个会话
+// 只调用一次: 恢复完成后才判断是否需要按 ?cwd= 新建, 避免并发恢复建出重复条目
 Promise.resolve(restoreSessions()).then(function () {
     if (URL_CWD && !EMBEDDED && sessions.length === 0) {
         createSession('');

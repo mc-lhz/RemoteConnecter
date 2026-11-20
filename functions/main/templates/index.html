@@ -129,7 +129,8 @@
                         <button id="term-btn" class="action-btn" onclick="window.open('/terminal', '_blank')">打开全屏终端</button>
                     </h2>
                     
-                    <iframe id="term-container" src="/terminal" frameborder="0" allowtransparency="true"></iframe>
+                    <!-- 延迟加载: 首页打开时不建立终端连接, 避免恢复/抢占已有会话 -->
+                    <iframe id="term-container" data-src="/terminal" frameborder="0" allowtransparency="true"></iframe>
                 </div>
             </div>
         </div>
