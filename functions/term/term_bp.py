@@ -103,6 +103,24 @@ def listSessions():
     return jsonify({'sessions': items})
 
 
+@term_bp.route('/terminal/api/close', methods=['POST'])
+def closeSessionApi():
+    """关闭指定会话 (后台无 WS 时的关闭兜底)。
+
+    前端切到后台会断开 WS 但保留进程; 此时点关闭只有 HTTP 通道可用。
+    按 sessionID 幂等终结, 不存在也返回成功。
+    """
+    body = request.get_json(silent=True) or {}
+    sessionID = body.get('session')
+    if not sessionID:
+        return jsonify({'ok': False, 'error': 'session required'}), 400
+    with sessionMapLock:
+        session = sessionMap.get(sessionID)
+    if session is not None:
+        terminateSession(session)
+    return jsonify({'ok': True})
+
+
 # ---------------------------------------------------------------------------
 # 进程启动
 # ---------------------------------------------------------------------------
@@ -461,8 +479,21 @@ def wsTerminal(ws):
         if candidate is not None and candidate.alive and candidate.mode == 'multi':
             session = candidate
             resumed = True
-    if session is None:
+        else:
+            # 指定了 session 却不存在/已结束: 绝不新建。否则刷新页、重复条目或
+            # 重连携带过期 sessionID 时, 服务端会凭空生成新 cmd 进程,
+            # 表现为"莫名出现很多 cmd 终端"。
+            try:
+                ws.send(json.dumps(
+                    {'type': 'error', 'msg': '会话不存在或已结束'}, ensure_ascii=False))
+                ws.close()
+            except Exception:
+                pass
+            _sealSocketAfterClose(ws)
+            return
+    else:
         session = newSession(cmd, cwd, mode=mode)
+    created = not resumed
 
     # 抢占式接管: 直接覆盖 attached。旧附着者不跨线程 close (规避 wsproto 线程安全),
     # 其主循环靠下面的"失权检测"自行退出。
@@ -478,7 +509,11 @@ def wsTerminal(ws):
             ws.close()
         except Exception:
             pass
-        _releaseSession(session, ws)
+        # 新建会话尚未就绪就失联: 直接终结, 不能按 multi 策略保活
+        if created:
+            terminateSession(session)
+        else:
+            _releaseSession(session, ws)
         _sealSocketAfterClose(ws)
         return
 
@@ -503,7 +538,13 @@ def wsTerminal(ws):
                             'resumed': resumed, 'cmd': cmd, 'mode': mode},
                            ensure_ascii=False))
     except Exception:
-        pass
+        # hello 都发不出去说明客户端已断开。新建会话立即回收, 避免无主进程
+        if created:
+            terminateSession(session)
+        else:
+            _releaseSession(session, ws)
+        _sealSocketAfterClose(ws)
+        return
 
     # fresh 客户端恢复 (replay=1): 回放前先重放当前开启中的 DEC 模式。
     # 回放缓冲滚动淘汰会丢掉 TUI 应用启动初期的模式开启序列 (鼠标上报/备用屏等),
