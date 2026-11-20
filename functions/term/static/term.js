@@ -54,6 +54,103 @@ function escapeHtml(s) {
     });
 }
 
+// ---------------------------------------------------------------------------
+// 剪贴板桥接
+//   OSC 52: opencode/vim 等全屏 TUI 通过它把选区写到"终端剪贴板";
+//           xterm.js 默认忽略, 导致浏览器剪贴板拿不到内容 (只剩应用写本机剪贴板)。
+//   Ctrl+Shift+C/V: 本地选区复制/粘贴, 覆盖普通 cmd 场景。
+//   局域网 http:// 不是安全上下文, navigator.clipboard 不可用, 需 execCommand 兜底。
+// ---------------------------------------------------------------------------
+
+function fallbackCopyText(text) {
+    try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.top = '-1000px';
+        ta.style.left = '-1000px';
+        document.body.appendChild(ta);
+        ta.select();
+        ta.setSelectionRange(0, ta.value.length);
+        const ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+        return !!ok;
+    } catch (err) {
+        return false;
+    }
+}
+
+function writeClipboardText(text) {
+    if (!text) { return Promise.resolve(false); }
+    if (window.isSecureContext && navigator.clipboard && navigator.clipboard.writeText) {
+        return navigator.clipboard.writeText(text)
+            .then(function () { return true; })
+            .catch(function () { return fallbackCopyText(text); });
+    }
+    return Promise.resolve(fallbackCopyText(text));
+}
+
+// OSC 52 载荷: [selection];base64 (selection 常为 c)。返回 null 表示忽略。
+function decodeOsc52(payload) {
+    const sep = payload.indexOf(';');
+    const data = sep >= 0 ? payload.slice(sep + 1) : payload;
+    if (!data || data === '?') { return null; }
+    try {
+        const bin = atob(data);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) { bytes[i] = bin.charCodeAt(i); }
+        return new TextDecoder('utf-8').decode(bytes);
+    } catch (err) {
+        return null;
+    }
+}
+
+function pasteClipboardInto(term) {
+    if (!navigator.clipboard || !navigator.clipboard.readText) {
+        setStatus('当前页面无法读取剪贴板, 请用浏览器右键粘贴', 'err');
+        return;
+    }
+    navigator.clipboard.readText().then(function (text) {
+        if (text) { term.paste(text); }
+    }).catch(function () {
+        setStatus('浏览器未授权读取剪贴板, 请用右键粘贴', 'err');
+    });
+}
+
+function setupClipboard(term, session) {
+    if (term.parser && typeof term.parser.registerOscHandler === 'function') {
+        term.parser.registerOscHandler(52, function (payload) {
+            // 回放历史输出里的 OSC 52 不能触发复制, 否则刷新页面会覆盖用户剪贴板
+            if (session.replayPhase) { return true; }
+            const text = decodeOsc52(payload);
+            if (text) {
+                writeClipboardText(text).then(function (ok) {
+                    if (!ok) { setStatus('复制失败: 浏览器拒绝访问剪贴板', 'err'); }
+                });
+            }
+            return true;
+        });
+    }
+
+    term.attachCustomKeyEventHandler(function (e) {
+        if (e.type !== 'keydown' || !e.ctrlKey || !e.shiftKey) { return true; }
+        if (e.key === 'C' || e.key === 'c') {
+            if (term.hasSelection()) {
+                writeClipboardText(term.getSelection());
+            }
+            e.preventDefault();
+            return false;
+        }
+        if (e.key === 'V' || e.key === 'v') {
+            pasteClipboardInto(term);
+            e.preventDefault();
+            return false;
+        }
+        return true;
+    });
+}
+
 function stateText(s) {
     switch (s.state) {
         case 'connecting': return '连接中';
@@ -128,6 +225,7 @@ function buildSessionUI(cmd, existingSessionID) {
     term.onResize(function () {
         sendResizeFor(session);
     });
+    setupClipboard(term, session);
     return session;
 }
 
