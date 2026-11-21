@@ -303,7 +303,7 @@ def remoteUpdate(updateUrl):
     try:
         Log.i('更新', f'正在下载: {updateUrl}')
         try:
-            response = requests.get(updateUrl, timeout=30)
+            response = requests.get(updateUrl, timeout=30, verify=False)
             response.raise_for_status()
         except requests.exceptions.RequestException as e:
             Log.e('更新', f'下载失败: {e}')
