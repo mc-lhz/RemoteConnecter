@@ -94,17 +94,17 @@
                             <i class="icon">&#xe899;</i>
                             <span>锁定电脑</span> -->
                         </div>
-                        <div class="control-btn">
+                        <div class="control-btn" data-action="screen">
                             <i class="icon">&#xe5d5;</i>
                             <span>实时屏幕</span>
                         </div>
-                        <div class="control-btn">
+                        <div class="control-btn" data-action="monitor">
                             <i class="icon">&#xe871;</i>
-                            <span>系统面板 (beta)</span>
+                            <span>系统面板</span>
                         </div>
-                        <div class="control-btn">
+                        <div class="control-btn" data-action="filemanager">
                             <i class="icon">&#xe2c7;</i>
-                            <span>文件管理(beta)</span>
+                            <span>文件管理</span>
                         </div>
                     </div>
                 </div>
@@ -130,6 +130,28 @@
                     </h2>
                     
                     <iframe id="term-container" src="/terminal" frameborder="0" allowtransparency="true"></iframe>
+                </div>
+            </div>
+            <!-- 系统面板 (原 beta) -->
+            <div id="monitor" class="tab-content">
+                <div class="card">
+                    <h2>
+                        系统面板
+                        <button class="action-btn" data-back="remote">返回</button>
+                        <button class="action-btn" data-fullscreen="/monitor">打开全屏</button>
+                    </h2>
+                    <iframe id="monitor-frame" class="embedded-frame" data-src="/monitor" frameborder="0" allowtransparency="true"></iframe>
+                </div>
+            </div>
+            <!-- 文件管理 (原 beta) -->
+            <div id="filemanager" class="tab-content">
+                <div class="card">
+                    <h2>
+                        文件管理
+                        <button class="action-btn" data-back="remote">返回</button>
+                        <button class="action-btn" data-fullscreen="/files">打开全屏</button>
+                    </h2>
+                    <iframe id="filemanager-frame" class="embedded-frame" data-src="/files" frameborder="0" allowtransparency="true"></iframe>
                 </div>
             </div>
         </div>
