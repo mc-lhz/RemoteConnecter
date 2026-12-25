@@ -1,6 +1,7 @@
 from flask import Blueprint, request, jsonify, render_template
 import os
 import re
+import sys
 import tempfile
 import subprocess
 from . import bilimusic
@@ -21,7 +22,10 @@ wavPath = os.path.join(TEMP_DIR, WAV_FILE_NAME)
 # 优先使用项目目录下的 ffmpeg.exe，找不到则使用系统 PATH 中的 ffmpeg
 # 注: 使用完整版 ffmpeg (含 wav muxer + pcm_s16le), 输出 wav 无重编码, 极快且无损;
 #     时长改由 ffmpeg 转码输出解析, 见 parseDuration()。
-FFMPEG_PATH = resourcePath('bin/ffmpeg.exe')
+if sys.platform == 'win32':
+    FFMPEG_PATH = resourcePath('bin/ffmpeg.exe')
+else:
+    FFMPEG_PATH = resourcePath('bin/ffmpeg')
 if not os.path.exists(FFMPEG_PATH):
     FFMPEG_PATH = 'ffmpeg'
 
@@ -33,15 +37,17 @@ isStopped = True
 
 def initMixer():
     if not mixer.get_init():
-        mixer.init()
+        try:
+            mixer.init()
+        except Exception as exc:
+            raise RuntimeError(f'音频设备不可用 (需要 ALSA/PulseAudio): {exc}') from exc
 
 
 def runFfmpeg(args):
-    return subprocess.run(
-        [FFMPEG_PATH] + args,
-        capture_output=True,
-        creationflags=subprocess.CREATE_NO_WINDOW
-    )
+    kwargs = {'capture_output': True}
+    if sys.platform == 'win32':
+        kwargs['creationflags'] = subprocess.CREATE_NO_WINDOW
+    return subprocess.run([FFMPEG_PATH] + args, **kwargs)
 
 
 def m4aToWav(inputPath, outputPath):

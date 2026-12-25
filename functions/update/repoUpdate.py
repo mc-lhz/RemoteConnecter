@@ -1,5 +1,6 @@
 # repoUpdate（仓库更新：从 GitHub Release 经加速节点下载新版 exe）
 import os
+import sys
 
 import requests
 import urllib3
@@ -8,7 +9,9 @@ urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_PATH = "mc-lhz/RemoteConnecter"
-ASSET_NAME = "RemoteConnecter.exe"
+ASSET_NAME = os.environ.get("RC_UPDATE_ASSET") or (
+    "RemoteConnecter.exe" if sys.platform == "win32" else "RemoteConnecter-linux-x86_64"
+)
 NODE_POOL = [
     "https://gh.dpik.top",
     "https://github.dpik.top",
@@ -93,9 +96,13 @@ def downloadUpdater(availableNodes, release=None, timeout=60.0):
             continue
         try:
             first = next(response.iter_content(chunk_size=1024 * 1024), b"")
-            if not first.startswith(b"MZ"):
-                print(f"{nodeAddress} MZ头检测失败")
-                continue
+            if sys.platform == "win32":
+                if not first.startswith(b"MZ"):
+                    print(f"{nodeAddress} MZ头检测失败")
+                    continue
+            elif not first.startswith(b"\x7fELF"):
+                # Linux 资产约定为 ELF 可执行文件; 脚本型资产可经 RC_UPDATE_ASSET 指定并跳过强校验
+                print(f"{nodeAddress} 非 ELF 头，仍继续下载")
             with open(tempPath, "wb") as f:
                 f.write(first)
                 for chunk in response.iter_content(chunk_size=1024 * 1024):

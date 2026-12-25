@@ -4,6 +4,9 @@ import importlib
 import pkgutil
 from flask import Blueprint
 
+import Logcat
+Log = Logcat.Logcat()
+
 
 def registerModuleBlueprints(app, module, sockInstances):
     """注册模块内所有 *_bp 蓝图变量, 收集 sock 实例
@@ -30,12 +33,22 @@ def discoverBuiltinBlueprints(app):
     sockInstances = []
     for packageInfo in pkgutil.iter_modules(functions.__path__):
         packageName = packageInfo.name
-        bpPackage = importlib.import_module(f'functions.{packageName}')
+        try:
+            bpPackage = importlib.import_module(f'functions.{packageName}')
+        except Exception as e:
+            Log.e('蓝图', f'导入业务包 functions.{packageName} 失败: {e}')
+            continue
         for subInfo in pkgutil.iter_modules(bpPackage.__path__):
             if not subInfo.name.endswith('_bp'):
                 continue
-            module = importlib.import_module(f'functions.{packageName}.{subInfo.name}')
-            registerModuleBlueprints(app, module, sockInstances)
+            moduleName = f'functions.{packageName}.{subInfo.name}'
+            try:
+                module = importlib.import_module(moduleName)
+                registerModuleBlueprints(app, module, sockInstances)
+                Log.i('蓝图', f'已注册蓝图模块 {moduleName}')
+            except Exception as e:
+                # 单模块导入失败不阻断其余模块与 initSockInstances
+                Log.e('蓝图', f'导入蓝图模块 {moduleName} 失败: {e}')
     return sockInstances
 
 

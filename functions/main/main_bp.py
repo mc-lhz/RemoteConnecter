@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """主页模块 — 首页 & 命令执行"""
 
+import getpass
 import os
 import platform
 import subprocess
@@ -21,7 +22,14 @@ main_bp = Blueprint('main', __name__,
 def index():
     """首页 — 显示系统信息概览"""
     pcName = platform.node()
-    userName = os.getlogin()
+    # os.getlogin() 在无控制终端/容器下会抛 OSError, 优先 getpass.getuser()
+    try:
+        userName = getpass.getuser()
+    except Exception:
+        try:
+            userName = os.getlogin()
+        except Exception:
+            userName = os.environ.get('USER', '')
     pythonVersion = getPythonVersion()
     osVersion = platform.system() + ' ' + platform.release()
     softwareVersion = getVersion()

@@ -57,9 +57,14 @@ if __name__ == '__main__':
     # (整脚本执行两遍、插件加载两遍、exe 双份 _MEI 解压)，且 debug 调试器
     # 有任意代码执行风险；开发态可用 RC_DEBUG=0 临时关闭。
     debugMode = (not isPackaged()) and os.environ.get('RC_DEBUG', '') != '0'
-    # 端口默认 80；RC_PORT 可覆盖（打包冒烟/多实例调试用，不影响生产默认行为）
+    # 端口: Windows 默认 80; Linux 非 root 无法绑定 80, 默认 8080; RC_PORT 始终可覆盖
+    defaultPort = 8080 if (sys.platform != 'win32' and hasattr(os, 'geteuid') and os.geteuid() != 0) else 80
     try:
-        port = int(os.environ.get('RC_PORT', '80'))
+        port = int(os.environ.get('RC_PORT', str(defaultPort)))
     except ValueError:
-        port = 80
-    app.run(host='0.0.0.0', port=port, debug=debugMode, use_reloader=debugMode, threaded=True)
+        port = defaultPort
+    try:
+        app.run(host='0.0.0.0', port=port, debug=debugMode, use_reloader=debugMode, threaded=True)
+    except PermissionError:
+        Log.e('Main', f'绑定端口 {port} 权限不足: 请用 RC_PORT=8080 启动, '
+                      f'或执行 sudo setcap cap_net_bind_service=+ep $(readlink -f $(which python3))')

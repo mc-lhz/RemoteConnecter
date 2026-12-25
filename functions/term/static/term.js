@@ -18,6 +18,9 @@ const RC_CONFIG = Object.assign({
 }, window.RC_TERM_CONFIG || {});
 const EMBEDDED = !!RC_CONFIG.embedded;
 const TERM_MODE = RC_CONFIG.mode === 'single' ? 'single' : 'multi';
+// 平台默认 shell: Windows 保持 cmd.exe/powershell.exe, Linux 用 bash/sh
+const IS_WINDOWS = /Win/i.test(navigator.platform || navigator.userAgent || '');
+const DEFAULT_SHELL = IS_WINDOWS ? 'cmd.exe' : 'bash';
 
 // 文件管理器「在终端中打开」: URL ?cwd= 作为新会话初始目录
 const URL_CWD = new URLSearchParams(location.search).get('cwd') || '';
@@ -73,7 +76,7 @@ function stateText(s) {
 // 构建会话 xterm UI + 会话对象 (不连接、不入列、不切前台)
 // 供 createSession (新建) 与 restoreSessions (刷新恢复) 复用
 function buildSessionUI(cmd, existingSessionID) {
-    const command = (cmd || '').trim() || 'cmd.exe';
+    const command = (cmd || '').trim() || DEFAULT_SHELL;
     const termHost = document.getElementById(RC_CONFIG.terminalId || 'terminal');
     if (!termHost) { return null; }
     const container = document.createElement('div');
@@ -620,7 +623,7 @@ if (typeof ResizeObserver !== 'undefined') {
 // Code 页可调用的稳定接口
 window.rcTerm = {
     createSession: function (cmd) {
-        return createSession(cmd || 'powershell.exe');
+        return createSession(cmd || (IS_WINDOWS ? 'powershell.exe' : 'bash'));
     },
     closeActive: function () {
         if (activeSession) { closeSession(activeSession); }
@@ -662,6 +665,23 @@ window.rcTerm = {
         RC_CONFIG.cwd = cwd || '';
     }
 };
+
+// 非 Windows 预设按钮改为 bash / sh (Windows 保持 cmd / powershell)
+(function applyPlatformPresets() {
+    if (IS_WINDOWS) { return; }
+    const primary = document.getElementById('preset-primary');
+    const secondary = document.getElementById('preset-secondary');
+    if (primary) {
+        primary.setAttribute('onclick', "createSession('bash')");
+        const label = primary.querySelector('span');
+        if (label) { label.textContent = 'bash'; }
+    }
+    if (secondary) {
+        secondary.setAttribute('onclick', "createSession('sh')");
+        const label = secondary.querySelector('span');
+        if (label) { label.textContent = 'sh'; }
+    }
+})();
 
 // 页面加载 → 恢复服务端仍存活的会话 (刷新不丢终端; single/embedded 不恢复)
 restoreSessions();

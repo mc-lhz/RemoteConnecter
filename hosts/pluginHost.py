@@ -20,14 +20,25 @@ def getPluginDirs():
     # 程序级: 打包态 exe 同级
     if isPackaged():
         pluginDirs.append(os.path.join(os.path.dirname(sys.executable), 'plugins'))
-    # 全局级: %PROGRAMDATA%\RemoteConnecter\plugins
-    programData = os.environ.get('PROGRAMDATA')
-    if programData:
-        pluginDirs.append(os.path.join(programData, 'RemoteConnecter', 'plugins'))
-    # 用户级: %APPDATA%\RemoteConnecter\plugins
-    appData = os.environ.get('APPDATA')
-    if appData:
-        pluginDirs.append(os.path.join(appData, 'RemoteConnecter', 'plugins'))
+    if sys.platform == 'win32':
+        # 全局级: %PROGRAMDATA%\RemoteConnecter\plugins
+        programData = os.environ.get('PROGRAMDATA')
+        if programData:
+            pluginDirs.append(os.path.join(programData, 'RemoteConnecter', 'plugins'))
+        # 用户级: %APPDATA%\RemoteConnecter\plugins
+        appData = os.environ.get('APPDATA')
+        if appData:
+            pluginDirs.append(os.path.join(appData, 'RemoteConnecter', 'plugins'))
+    else:
+        # Linux: XDG 全局级 (/usr/local/share, /usr/share) + 用户级 (~/.local/share, ~/.config)
+        home = os.path.expanduser('~')
+        pluginDirs.extend([
+            '/usr/local/share/RemoteConnecter/plugins',
+            '/usr/share/RemoteConnecter/plugins',
+            os.path.join(home, '.local/share/RemoteConnecter/plugins'),
+            os.path.join(os.environ.get('XDG_CONFIG_HOME') or os.path.join(home, '.config'),
+                         'RemoteConnecter/plugins'),
+        ])
     # 删除不存在的目录
     pluginDirs = [d for d in pluginDirs if os.path.exists(d) and os.path.isdir(d)]
     Log.i('Main', f'插件目录列表: {pluginDirs}')

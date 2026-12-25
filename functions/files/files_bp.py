@@ -8,6 +8,7 @@ import os
 import shutil
 import string
 import subprocess
+import sys
 import tempfile
 import zipfile
 
@@ -27,7 +28,11 @@ files_bp = Blueprint(
     static_url_path=f'/{pluginID}/static',
 )
 
-file_attributes = ctypes.windll.kernel32.GetFileAttributesW
+# Windows 特性 API 仅在 win32 绑定, 避免在 Linux 导入期 AttributeError
+if sys.platform == 'win32':
+    file_attributes = ctypes.windll.kernel32.GetFileAttributesW
+else:
+    file_attributes = None
 INVALID_ATTRIBUTES = 0xFFFFFFFF
 IMAGE_EXTS = {'.png', '.jpg', '.jpeg', '.gif', '.bmp', '.webp', '.ico'}
 TEXT_EXTS = {'.txt', '.md', '.py', '.js', '.css', '.html', '.json', '.csv', '.log',
@@ -36,10 +41,20 @@ PREVIEW_MAX_TEXT = 64 * 1024
 
 
 def isHiddenPath(path):
+    if sys.platform != 'win32':
+        # Linux/Unix: 以 '.' 开头的文件/目录为隐藏项 (仅看自身名)
+        return os.path.basename(path.rstrip(os.sep)).startswith('.')
     attrs = file_attributes(ctypes.c_wchar_p(path))
     if attrs == INVALID_ATTRIBUTES:
         return False
     return bool(attrs & 0x2)
+
+
+def invalidNameChars(name):
+    """路径名非法字符校验: Windows 保留字符 / Linux 仅 '/' 与 NUL"""
+    if sys.platform == 'win32':
+        return any(ch in name for ch in '\\/:*?"<>|')
+    return '/' in name or '\0' in name
 
 
 def safeListDir(path):
@@ -95,24 +110,55 @@ def filesPage():
 @files_bp.route(f'/{pluginID}/api/drives')
 def apiDrives():
     drives = []
-    for letter in string.ascii_uppercase:
-        root = f'{letter}:\\'
-        if os.path.exists(root):
-            drives.append(root)
+    if sys.platform == 'win32':
+        for letter in string.ascii_uppercase:
+            root = f'{letter}:\\'
+            if os.path.exists(root):
+                drives.append(root)
+    else:
+        import psutil
+        try:
+            drives = sorted({p.mountpoint for p in psutil.disk_partitions(all=False) if p.mountpoint})
+        except Exception as exc:
+            Log.w('files', f'disk_partitions failed: {exc}')
+        if '/' not in drives:
+            drives.insert(0, '/')
     return jsonify({'drives': drives})
+
+
+def _xdgUserDir(name, fallback):
+    """Linux: 用 xdg-user-dir 解析本地化目录 (如 ~/桌面), 失败回退英文目录名"""
+    try:
+        proc = subprocess.run(['xdg-user-dir', name], capture_output=True, timeout=3)
+        path = proc.stdout.decode('utf-8', 'replace').strip()
+        if path and os.path.isabs(path):
+            return path
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return fallback
 
 
 @files_bp.route(f'/{pluginID}/api/quick')
 def apiQuick():
     home = os.path.expanduser('~')
+    if sys.platform == 'win32':
+        candidates = (
+            ('主目录', home),
+            ('桌面', os.path.join(home, 'Desktop')),
+            ('下载', os.path.join(home, 'Downloads')),
+            ('文档', os.path.join(home, 'Documents')),
+            ('图片', os.path.join(home, 'Pictures')),
+        )
+    else:
+        candidates = (
+            ('主目录', home),
+            ('桌面', _xdgUserDir('DESKTOP', os.path.join(home, 'Desktop'))),
+            ('下载', _xdgUserDir('DOWNLOAD', os.path.join(home, 'Downloads'))),
+            ('文档', _xdgUserDir('DOCUMENTS', os.path.join(home, 'Documents'))),
+            ('图片', _xdgUserDir('PICTURES', os.path.join(home, 'Pictures'))),
+        )
     entries = []
-    for label, path in (
-        ('主目录', home),
-        ('桌面', os.path.join(home, 'Desktop')),
-        ('下载', os.path.join(home, 'Downloads')),
-        ('文档', os.path.join(home, 'Documents')),
-        ('图片', os.path.join(home, 'Pictures')),
-    ):
+    for label, path in candidates:
         if os.path.isdir(path):
             entries.append({'label': label, 'path': path})
     return jsonify({'items': entries})
@@ -132,7 +178,10 @@ def apiList():
         if info and (showHidden or not info['hidden']):
             items.append(info)
     items.sort(key=lambda x: (x['type'] != 'dir', x['name'].lower()))
-    parent = os.path.dirname(path) if len(os.path.splitdrive(path)[1]) > 1 else None
+    if sys.platform == 'win32':
+        parent = os.path.dirname(path) if len(os.path.splitdrive(path)[1]) > 1 else None
+    else:
+        parent = None if path == '/' else os.path.dirname(path)
     return jsonify({'path': path, 'parent': parent, 'items': items})
 
 
@@ -141,7 +190,7 @@ def apiMkdir():
     body = request.get_json(silent=True) or {}
     directory = resolveExisting(body.get('path'))
     name = str(body.get('name') or '').strip()
-    if directory is None or not name or any(ch in name for ch in '\\/:*?"<>|'):
+    if directory is None or not name or invalidNameChars(name):
         return jsonify({'error': '参数无效'}), 400
     target = uniqueDestination(directory, name)
     os.mkdir(target)
@@ -153,7 +202,7 @@ def apiRename():
     body = request.get_json(silent=True) or {}
     path = resolveExisting(body.get('path'))
     newName = str(body.get('newName') or '').strip()
-    if path is None or not newName or any(ch in newName for ch in '\\/:*?"<>|'):
+    if path is None or not newName or invalidNameChars(newName):
         return jsonify({'error': '参数无效'}), 400
     target = uniqueDestination(os.path.dirname(path), newName)
     os.rename(path, target)
@@ -170,8 +219,12 @@ def apiDelete():
         if path is None:
             failed.append({'path': raw, 'error': '不存在'})
             continue
-        drive = os.path.splitdrive(path)[0] + os.sep
-        if os.path.normcase(path) in (os.path.normcase(drive), os.path.normcase(os.path.expanduser('~'))):
+        protected = [os.path.expanduser('~')]
+        if sys.platform == 'win32':
+            protected.append(os.path.splitdrive(path)[0] + os.sep)
+        else:
+            protected.append('/')
+        if any(os.path.normcase(path) == os.path.normcase(p) for p in protected):
             failed.append({'path': path, 'error': '拒绝删除驱动器根目录或主目录'})
             continue
         try:
@@ -357,12 +410,29 @@ def apiThumb():
     return response
 
 
+def editorAvailable():
+    """Linux 下判断是否具备打开图形编辑器的显示环境"""
+    return bool(os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY'))
+
+
 @files_bp.route(f'/{pluginID}/api/notepad', methods=['POST'])
 def apiNotepad():
     body = request.get_json(silent=True) or {}
     path = resolveExisting(body.get('path'))
     if path is None or not os.path.isfile(path):
         return jsonify({'error': 'file not found'}), 404
+    if sys.platform != 'win32':
+        if not editorAvailable():
+            return jsonify({'ok': False, 'message': '无图形环境 (DISPLAY/WAYLAND_DISPLAY 未设置)'})
+        editor = os.environ.get('EDITOR') or ''
+        argv = [editor, path] if editor else (['xdg-open', path] if shutil.which('xdg-open') else [])
+        if not argv:
+            return jsonify({'ok': False, 'message': '无可用编辑器 (xdg-open/EDITOR 缺失)'})
+        try:
+            subprocess.Popen(argv, start_new_session=True)
+        except OSError as exc:
+            return jsonify({'ok': False, 'message': f'打开失败: {exc}'})
+        return jsonify({'ok': True, 'message': '已用默认程序打开'})
     subprocess.Popen(['notepad.exe', path])
     return jsonify({'ok': True, 'message': '已在记事本打开'})
 
@@ -384,7 +454,13 @@ def apiProperties():
         return jsonify({'error': 'path not found'}), 404
     stat = os.stat(path)
     isDir = os.path.isdir(path)
-    attrs = file_attributes(ctypes.c_wchar_p(path))
+    if sys.platform == 'win32':
+        attrs = file_attributes(ctypes.c_wchar_p(path))
+        hidden = bool(attrs & 0x2) if attrs != INVALID_ATTRIBUTES else False
+        readonly = bool(attrs & 0x1) if attrs != INVALID_ATTRIBUTES else False
+    else:
+        hidden = isHiddenPath(path)
+        readonly = not os.access(path, os.W_OK)
     props = {
         'path': path,
         'name': os.path.basename(path),
@@ -392,8 +468,8 @@ def apiProperties():
         'size': 0 if isDir else stat.st_size,
         'mtime': int(stat.st_mtime * 1000),
         'ctime': int(stat.st_ctime * 1000),
-        'hidden': bool(attrs & 0x2) if attrs != INVALID_ATTRIBUTES else False,
-        'readonly': bool(attrs & 0x1) if attrs != INVALID_ATTRIBUTES else False,
+        'hidden': hidden,
+        'readonly': readonly,
     }
     if isDir:
         count = 0

@@ -759,9 +759,14 @@
         var inbox = localStorage.getItem(INBOX_KEY);
         if (inbox) { navigate(inbox); return; }
         api('/files/api/quick').then(function (data) {
-            var docs = (data.items || []).find(function (x) { return x.label === '文档'; });
-            var target = docs ? docs.path + '\\RemoteConnecter收件箱' : 'C:\\ProgramData\\RemoteConnecter\\收件箱';
-            apiPost('/files/api/mkdir', { path: docs ? docs.path : 'C:\\ProgramData\\RemoteConnecter', name: docs ? 'RemoteConnecter收件箱' : '收件箱' })
+            var items = data.items || [];
+            var docs = items.find(function (x) { return x.label === '文档'; });
+            var homeItem = items.find(function (x) { return x.label === '主目录'; });
+            var baseDir = docs ? docs.path : (homeItem ? homeItem.path : '/');
+            var sep = baseDir.indexOf('\\') >= 0 ? '\\' : '/';
+            var folderName = 'RemoteConnecter收件箱';
+            var target = baseDir.replace(/[\\/]+$/, '') + sep + folderName;
+            apiPost('/files/api/mkdir', { path: baseDir, name: folderName })
                 .catch(function () {}).then(function () {
                     localStorage.setItem(INBOX_KEY, target);
                     navigate(target);

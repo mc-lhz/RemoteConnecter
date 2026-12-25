@@ -97,7 +97,16 @@ def getPythonVersion():
 
 
 def getAvailableDrives():
-    """获取系统中所有可用驱动器盘符"""
+    """获取系统中所有可用驱动器 (Windows 盘符 / Linux 挂载点)"""
+    if sys.platform != 'win32':
+        import psutil
+        try:
+            drives = sorted({p.mountpoint for p in psutil.disk_partitions(all=False) if p.mountpoint})
+        except Exception:
+            drives = []
+        if '/' not in drives:
+            drives.insert(0, '/')
+        return drives
     drives = []
     for drive in range(ord('A'), ord('Z') + 1):
         driveName = chr(drive) + ':\\'
@@ -130,7 +139,7 @@ def getFileJson(path):
     fileJson = {}
     parent = os.path.dirname(path)
 
-    if path == '/':
+    if path == '/' and sys.platform == 'win32':
         fileJson['parentPath'] = '/'
         fileJson['currentPath'] = '/'
         fileJson['fileList'] = [
@@ -175,8 +184,8 @@ def remoteDownload(url, saveDir):
 
 # ===== 全局变量定义 =====
 TEMP_DIR = tempfile.gettempdir()
-UPDATER_FILE_NAME = 'RemoteConnecterUpdater.exe'
-UPDATE_BAT_NAME = 'RemoteConnecterUpdate.bat'
+UPDATER_FILE_NAME = 'RemoteConnecterUpdater.exe' if sys.platform == 'win32' else 'RemoteConnecterUpdater'
+UPDATE_BAT_NAME = 'RemoteConnecterUpdate.bat' if sys.platform == 'win32' else 'RemoteConnecterUpdate.sh'
 UPDATE_LOG_NAME = 'RemoteConnecterUpdate.log'
 UPDATER_PATH = os.path.join(TEMP_DIR, UPDATER_FILE_NAME)
 
@@ -191,6 +200,39 @@ def startUpdate(updaterPath, mainExe, testDownload=False):
     Returns:
         tuple: (success: bool, message: str)
     """
+    if sys.platform != 'win32':
+        # Linux 最小可用更新: 生成 /bin/sh 替换脚本, 等旧 PID 退出 -> 原子替换 -> 重启 -> 自删除
+        if testDownload or not isPackaged():
+            Log.w('更新', 'Linux 开发环境仅下载 / 自动更新仅支持打包可执行文件')
+            return True, '开发环境，仅下载'
+        target = os.path.abspath(mainExe)
+        updater = os.path.abspath(updaterPath)
+        scriptPath = os.path.join(TEMP_DIR, UPDATE_BAT_NAME)
+        logPath = os.path.join(TEMP_DIR, UPDATE_LOG_NAME)
+        oldPid = os.getpid()
+        with open(scriptPath, 'w', encoding='utf-8') as f:
+            f.write(f'''#!/bin/sh
+log="{logPath}"
+echo "[$(date)] update started pid={oldPid}" >> "$log"
+while kill -0 {oldPid} 2>/dev/null; do sleep 0.5; done
+sleep 0.5
+if cp -f "{updater}" "{target}.new" >> "$log" 2>&1 && mv -f "{target}.new" "{target}" >> "$log" 2>&1; then
+    chmod +x "{target}"
+    echo "[$(date)] replaced, restarting" >> "$log"
+    cd "{os.path.dirname(target)}"
+    nohup "{target}" >/dev/null 2>&1 &
+else
+    rm -f "{target}.new"
+    echo "[$(date)] replace failed" >> "$log"
+fi
+rm -f "$0"
+''')
+        os.chmod(scriptPath, 0o755)
+        subprocess.Popen(['/bin/sh', scriptPath], start_new_session=True,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        Log.i('更新', f'启动 Linux 更新脚本: {scriptPath}')
+        return True, '更新成功'
+
     if not testDownload:
         batchPath = os.path.join(TEMP_DIR, UPDATE_BAT_NAME)
         logPath = os.path.join(TEMP_DIR, UPDATE_LOG_NAME)

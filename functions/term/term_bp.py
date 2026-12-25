@@ -1,15 +1,15 @@
 # -*- coding: utf-8 -*-
-"""终端模块 — Windows WebSocket 终端 (ConPTY / pywinpty)
+"""终端模块 — WebSocket 终端 (Windows ConPTY / Linux 真 PTY)
 
 路由:
     GET  /terminal          终端页面 (纯前端, 后续可替换为首页)
     GET  /terminal/api/ws   WebSocket 终端 API (全双工, 支持多会话 + 断线重连)
 
-仅考虑 Windows 生产环境 (pywinpty / ConPTY, 可完整还原 cmd/powershell 交互体验);
-非 Windows 下回退为 subprocess 管道, 仅供本机联调, 不具备完整终端语义。
+Windows 用 pywinpty / ConPTY; Linux 用 ptyprocess 真 PTY (vim/htop/TUI 完整可用);
+ptyprocess 不可用时才回退为 subprocess 管道 (仅联调)。
 
-前端默认连接: ws://<host>/terminal/api/ws?cmd=cmd.exe
-cmd 可为任意支持终端的程序, 例如: cmd / powershell / python 等。
+前端默认连接: ws://<host>/terminal/api/ws?cmd=<cmd.exe 或 $SHELL>
+cmd 可为任意支持终端的程序, 例如: cmd / powershell / bash / sh / python 等。
 可选参数 session=<id>: 命中存活会话则 attach 复用进程 (断线重连), 否则新开会话。
 
 整合到主项目只需:
@@ -20,6 +20,7 @@ cmd 可为任意支持终端的程序, 例如: cmd / powershell / python 等。
 
 import json
 import os
+import shlex
 import queue
 import re
 import socket
@@ -35,11 +36,16 @@ from flask_sock import Sock
 import Logcat
 Log = Logcat.Logcat()
 
-# Windows 生产依赖: pywinpty (ConPTY)。其余平台回退为管道, 仅联调。
+# Windows 生产依赖: pywinpty (ConPTY); Linux 生产依赖: ptyprocess (真 PTY)
 if sys.platform == 'win32':
     from winpty import PtyProcess
+    PosixPtyProcess = None
 else:
     PtyProcess = None
+    try:
+        from ptyprocess import PtyProcess as PosixPtyProcess
+    except ImportError:
+        PosixPtyProcess = None
 
 
 term_bp = Blueprint('term', __name__,
@@ -108,9 +114,11 @@ def listSessions():
 # ---------------------------------------------------------------------------
 
 def spawnShell(cmd, cwd):
-    """启动终端程序。Windows 用 ConPTY; 其它平台用管道回退(仅联调)。"""
+    """启动终端程序。Windows 用 ConPTY; Linux 用 ptyprocess 真 PTY; 否则管道回退。"""
     if sys.platform == 'win32' and PtyProcess is not None:
         return _spawnWindows(cmd, cwd)
+    if sys.platform != 'win32' and PosixPtyProcess is not None:
+        return _PosixPtyProcess(cmd, cwd, {**os.environ, 'TERM': 'xterm-256color'})
     return _PipeProcess(cmd, cwd, {**os.environ, 'TERM': 'xterm-256color'})
 
 
@@ -122,6 +130,64 @@ def _spawnWindows(cmd, cwd):
         env={**os.environ, 'TERM': 'xterm-256color'},
         dimensions=(24, 80),
     )
+
+
+class _PosixPtyProcess:
+    """Linux/macOS 真 PTY 后端: ptyprocess 包装, 统一 read/write 类型语义。
+
+    read() 约定与 _reader 一致: None=暂无输出; b''=EOF; bytes=输出块。
+    ptyprocess.setwinsize 内部发送 TIOCSWINSZ, 子进程会收到 SIGWINCH。
+    """
+
+    def __init__(self, cmd, cwd, env):
+        argv = shlex.split(cmd) if isinstance(cmd, str) else list(cmd)
+        if not argv:
+            raise ValueError('终端命令为空')
+        self._proc = PosixPtyProcess.spawn(
+            argv, cwd=cwd, env=env, dimensions=(24, 80),
+        )
+
+    def read(self):
+        import select
+        fd = self._proc.fileno()
+        try:
+            readable, _, _ = select.select([fd], [], [], 0.2)
+        except (OSError, ValueError):
+            return b''
+        if not readable:
+            return None
+        try:
+            data = self._proc.read(4096)
+        except (EOFError, OSError):
+            return b''
+        if not data:
+            return b'' if not self._proc.isalive() else None
+        return data
+
+    def write(self, data):
+        if isinstance(data, str):
+            data = data.encode('utf-8')
+        if data:
+            self._proc.write(data)
+
+    def setwinsize(self, rows, cols):
+        self._proc.setwinsize(int(rows), int(cols))
+
+    def terminate(self, force=True):
+        try:
+            self._proc.terminate(force=force)
+        except Exception:
+            pass
+
+    def close(self):
+        try:
+            self._proc.close()
+        except Exception:
+            pass
+
+    @property
+    def exitcode(self):
+        return self._proc.exitstatus
 
 
 class _PipeProcess:
@@ -445,7 +511,8 @@ def wsTerminal(ws):
                                {"type":"exit","code":..} / {"type":"error","msg":..}
                                {"type":"pong"}
     """
-    cmd = request.args.get('cmd') or 'cmd.exe'
+    defaultCmd = 'cmd.exe' if sys.platform == 'win32' else (os.environ.get('SHELL') or '/bin/bash')
+    cmd = request.args.get('cmd') or defaultCmd
     cwd = request.args.get('cwd') or os.path.expanduser('~')
     sessionID = request.args.get('session') or None
     mode = request.args.get('mode') or 'multi'

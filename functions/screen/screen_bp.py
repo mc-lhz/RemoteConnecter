@@ -1,14 +1,13 @@
 # -*- coding: utf-8 -*-
-"""屏幕模块 — 截图、MJPEG 推流、远程控制"""
+"""屏幕模块 — 截图、MJPEG 推流、远程控制 (Windows / Linux X11)"""
 
 import io
+import os
+import sys
 import time
 
 from flask import Blueprint, Response, jsonify, render_template, request
-from PIL import ImageChops, ImageGrab
-from pynput.keyboard import Controller as KeyboardController, Key
-from pynput.mouse import Button
-from pynput.mouse import Controller as MouseController
+from PIL import Image, ImageChops, ImageGrab
 
 import Logcat
 
@@ -20,52 +19,99 @@ screen_bp = Blueprint('screen', __name__,
     static_folder='static',
     static_url_path='/screen/static')
 
-# ---- 控制器实例 ----
-mouseController = MouseController()
-keyboardController = KeyboardController()
+# ---- 控制器实例 (惰性初始化) ----
+# pynput 在 Linux 顶层导入即会连接 X11, 无 DISPLAY 时直接抛 ImportError,
+# 因此把 pynput 导入与 Controller 创建都推迟到首次控制请求, 保证无头环境可启动。
+IS_WIN = sys.platform == 'win32'
+mouseController = None
+keyboardController = None
+Button = None
+Key = None
+specialKeys = {}
+modifierKeys = {}
 
-specialKeys = {
+SPECIAL_KEY_NAMES = {
     # ---- 导航键 ----
-    'enter': Key.enter,       'space': Key.space,       'tab': Key.tab,
-    'backspace': Key.backspace, 'delete': Key.delete,   'esc': Key.esc,
-    'up': Key.up,             'down': Key.down,         'left': Key.left,
-    'right': Key.right,       'home': Key.home,         'end': Key.end,
-    'page_up': Key.page_up,   'page_down': Key.page_down,
-    'insert': Key.insert,     'menu': Key.menu,         'pause': Key.pause,
-    'print_screen': Key.print_screen,
+    'enter': 'enter', 'space': 'space', 'tab': 'tab',
+    'backspace': 'backspace', 'delete': 'delete', 'esc': 'esc',
+    'up': 'up', 'down': 'down', 'left': 'left', 'right': 'right',
+    'home': 'home', 'end': 'end', 'page_up': 'page_up', 'page_down': 'page_down',
+    'insert': 'insert', 'menu': 'menu', 'pause': 'pause', 'print_screen': 'print_screen',
     # ---- 修饰键 ----
-    'ctrl': Key.ctrl,         'ctrl_l': Key.ctrl_l,    'ctrl_r': Key.ctrl_r,
-    'alt': Key.alt,           'alt_l': Key.alt_l,       'alt_r': Key.alt_r,
-    'shift': Key.shift,       'shift_l': Key.shift_l,   'shift_r': Key.shift_r,
-    'cmd': Key.cmd,           'cmd_l': Key.cmd_l,       'cmd_r': Key.cmd_r,
-    'alt_gr': getattr(Key, 'alt_gr', Key.alt),
+    'ctrl': 'ctrl', 'ctrl_l': 'ctrl_l', 'ctrl_r': 'ctrl_r',
+    'alt': 'alt', 'alt_l': 'alt_l', 'alt_r': 'alt_r',
+    'shift': 'shift', 'shift_l': 'shift_l', 'shift_r': 'shift_r',
+    'cmd': 'cmd', 'cmd_l': 'cmd_l', 'cmd_r': 'cmd_r',
+    'alt_gr': 'alt_gr',
     # ---- 锁定键 ----
-    'caps_lock': Key.caps_lock,
-    'num_lock': Key.num_lock,
-    'scroll_lock': Key.scroll_lock,
-    # ---- F1-F24 ----
-    'f1': Key.f1,   'f2': Key.f2,   'f3': Key.f3,   'f4': Key.f4,
-    'f5': Key.f5,   'f6': Key.f6,   'f7': Key.f7,   'f8': Key.f8,
-    'f9': Key.f9,   'f10': Key.f10, 'f11': Key.f11, 'f12': Key.f12,
-    'f13': Key.f13, 'f14': Key.f14, 'f15': Key.f15, 'f16': Key.f16,
-    'f17': Key.f17, 'f18': Key.f18, 'f19': Key.f19, 'f20': Key.f20,
+    'caps_lock': 'caps_lock', 'num_lock': 'num_lock', 'scroll_lock': 'scroll_lock',
+    # ---- F1-F20 ----
+    'f1': 'f1', 'f2': 'f2', 'f3': 'f3', 'f4': 'f4',
+    'f5': 'f5', 'f6': 'f6', 'f7': 'f7', 'f8': 'f8',
+    'f9': 'f9', 'f10': 'f10', 'f11': 'f11', 'f12': 'f12',
+    'f13': 'f13', 'f14': 'f14', 'f15': 'f15', 'f16': 'f16',
+    'f17': 'f17', 'f18': 'f18', 'f19': 'f19', 'f20': 'f20',
     # ---- 媒体键 ----
-    'media_volume_up': Key.media_volume_up,
-    'media_volume_down': Key.media_volume_down,
-    'media_volume_mute': Key.media_volume_mute,
-    'media_play_pause': Key.media_play_pause,
-    'media_next': Key.media_next,
-    'media_previous': Key.media_previous,
+    'media_volume_up': 'media_volume_up', 'media_volume_down': 'media_volume_down',
+    'media_volume_mute': 'media_volume_mute', 'media_play_pause': 'media_play_pause',
+    'media_next': 'media_next', 'media_previous': 'media_previous',
 }
+MODIFIER_KEY_NAMES = (
+    'ctrl', 'ctrl_l', 'ctrl_r', 'alt', 'alt_l', 'alt_r',
+    'shift', 'shift_l', 'shift_r', 'cmd', 'cmd_l', 'cmd_r', 'alt_gr',
+)
 
-# 修饰键映射（用于组合键解析，如 ctrl+c）
-modifierKeys = {
-    'ctrl': Key.ctrl,       'ctrl_l': Key.ctrl_l,     'ctrl_r': Key.ctrl_r,
-    'alt': Key.alt,         'alt_l': Key.alt_l,       'alt_r': Key.alt_r,
-    'shift': Key.shift,     'shift_l': Key.shift_l,   'shift_r': Key.shift_r,
-    'cmd': Key.cmd,         'cmd_l': Key.cmd_l,       'cmd_r': Key.cmd_r,
-    'alt_gr': getattr(Key, 'alt_gr', Key.alt),
-}
+
+def hasDisplay():
+    """是否存在可用的图形显示环境 (Windows 恒 True; Linux 需 X11/Wayland)"""
+    return IS_WIN or bool(os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY'))
+
+
+def initControllers():
+    """惰性初始化 pynput 控制器与键位表, 返回是否可用"""
+    global mouseController, keyboardController, Button, Key
+    if mouseController is not None and keyboardController is not None:
+        return True
+    if not hasDisplay():
+        return False
+    try:
+        from pynput.keyboard import Controller as KeyboardController, Key as KeyClass
+        from pynput.mouse import Button as ButtonClass, Controller as MouseController
+        mouseController = MouseController()
+        keyboardController = KeyboardController()
+        Button = ButtonClass
+        Key = KeyClass
+    except Exception as exc:
+        Log.w('screen', f'pynput 控制器初始化失败 (需要 X11): {exc}')
+        return False
+    # Linux pynput 缺少 num_lock/scroll_lock/alt_gr/部分媒体键, 用 getattr 容错跳过
+    specialKeys.clear()
+    for alias, attrName in SPECIAL_KEY_NAMES.items():
+        keyValue = getattr(Key, attrName, None)
+        if keyValue is not None:
+            specialKeys[alias] = keyValue
+    modifierKeys.clear()
+    for alias in MODIFIER_KEY_NAMES:
+        keyValue = getattr(Key, alias, None)
+        if keyValue is not None:
+            modifierKeys[alias] = keyValue
+    return True
+
+
+def grabScreen():
+    """截取当前屏幕: Windows 用 ImageGrab; Linux X11 优先 mss, 失败回退 ImageGrab"""
+    if not hasDisplay():
+        raise RuntimeError('无图形显示环境 (DISPLAY/WAYLAND_DISPLAY 未设置), 无法截图')
+    if IS_WIN:
+        return ImageGrab.grab()
+    try:
+        import mss
+        with mss.mss() as sct:
+            shot = sct.grab(sct.monitors[0])
+            return Image.frombytes('RGB', shot.size, shot.bgra, 'raw', 'BGRX')
+    except Exception as exc:
+        Log.w('screen', f'mss 截图失败, 回退 Pillow ImageGrab: {exc}')
+        return ImageGrab.grab()
 
 
 @screen_bp.route('/screenshot')
@@ -77,8 +123,11 @@ def screenshotPage():
 @screen_bp.route('/screenshot/api/size')
 def screenshotSize():
     """真实屏幕分辨率 (点击映射使用; 流可能按 scale 缩放, naturalWidth 不可靠)"""
-    shot = ImageGrab.grab()
-    return jsonify({'width': shot.width, 'height': shot.height})
+    try:
+        shot = grabScreen()
+        return jsonify({'width': shot.width, 'height': shot.height})
+    except Exception as exc:
+        return jsonify({'error': str(exc)}), 503
 
 
 def _streamParam(name, default, low, high, cast=float):
@@ -96,6 +145,8 @@ def screenshotStream():
     参数: fps(1-20, 默认10) / quality(30-95, 默认80) / scale(0.25-1, 默认1)。
     静止帧跳过: 画面无变化时不编码不发送 (最长 2s 补发一帧保连接), 大幅省带宽与 CPU。
     """
+    if not hasDisplay():
+        return jsonify({'error': '无图形显示环境, 无法开启屏幕流 (需要 X11 DISPLAY)'}), 503
     fps = _streamParam('fps', 10, 1, 20)
     quality = _streamParam('quality', 80, 30, 95, int)
     scale = _streamParam('scale', 1.0, 0.25, 1.0)
@@ -107,7 +158,11 @@ def screenshotStream():
         lastSent = 0.0
         while True:
             started = time.time()
-            screenshot = ImageGrab.grab()
+            try:
+                screenshot = grabScreen()
+            except Exception as exc:
+                Log.w('screen', f'截图失败, 停止推流: {exc}')
+                break
             if scale < 1.0:
                 screenshot = screenshot.resize(
                     (max(1, int(screenshot.width * scale)), max(1, int(screenshot.height * scale))))
@@ -146,6 +201,8 @@ def _intArg(name, default=0):
 @screen_bp.route('/screenshot/api/control')
 def screenshotControl():
     """远程控制 API — 鼠标点击/移动/滚轮/拖拽 & 键盘输入（支持组合键如 ctrl+c）"""
+    if not initControllers():
+        return '远程控制不可用: 需要 X11 图形环境 (pynput/python-xlib)', 501
     controlType = request.args.get('controlType', None)
 
     if controlType == 'mouse':

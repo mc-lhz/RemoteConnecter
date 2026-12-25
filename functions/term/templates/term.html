@@ -28,11 +28,11 @@
         <div id="bar">
             <button id="sidebar-toggle" title="显示/隐藏终端列表">&#9776;</button>
             <!-- 点击预设命令, 通过行内onclick直接新建对应命令的终端 -->
-            <button class="preset-command" onclick="createSession('cmd.exe')">
+            <button class="preset-command" id="preset-primary" onclick="createSession('cmd.exe')">
                 <img src="/term/static/images/cmd.png" alt="cmd">
                 <span>cmd</span>
             </button>
-            <button class="preset-command" onclick="createSession('powershell.exe')">
+            <button class="preset-command" id="preset-secondary" onclick="createSession('powershell.exe')">
                 <img src="/term/static/images/powershell.png" alt="powershell">
                 <span>powershell</span>
             </button>
