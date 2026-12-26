@@ -624,25 +624,29 @@ function openTerminalInBlank() {
         console.warn('当前没有可快照的终端会话');
         return null;
     }
-    const clone = activeSession.el.cloneNode(true);
-    clone.hidden = false;
-    clone.removeAttribute('hidden');
-    clone.querySelectorAll('.xterm-scroll-area, .xterm-helpers').forEach(function (el) {
-        el.style.display = 'none';
+    const windowTitle = escapeHtml(activeSession.cmd || '完整终端');
+
+    const cloneHTML = activeSession.el.cloneNode(true);
+    cloneHTML.hidden = false;
+    cloneHTML.removeAttribute('hidden');
+    cloneHTML.querySelectorAll('.xterm-scroll-area, .xterm-helpers').forEach(function (element) {
+        element.style.display = 'none';
     });
-    const win = window.open('about:blank', '_blank');
-    if (!win) {
+    const blankWindow = window.open('about:blank', '_blank');
+    if (!blankWindow) {
         console.warn('弹窗被浏览器拦截, 请允许本站弹出窗口后重试');
         return null;
     }
     const html = '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8">'
-        + '<title>完整终端</title></head><body>'
-        + clone.outerHTML
+        + '<title>'
+        + windowTitle
+        + '</title></head><body>'
+        + cloneHTML.outerHTML
         + '</body></html>';
-    win.document.open();
-    win.document.write(html);
-    win.document.close();
-    return win;
+    blankWindow.document.open();
+    blankWindow.document.write(html);
+    blankWindow.document.close();
+    return blankWindow;
 }
 
 // Code 页可调用的稳定接口
