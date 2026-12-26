@@ -617,6 +617,34 @@ if (typeof ResizeObserver !== 'undefined') {
     }
 }
 
+// 控制台执行: 把当前可见会话的静态快照打开到 about:blank, 供浏览器原生选择和复制
+// 快照 HTML 已自带 xterm 内联样式与样式标签, 不引用外部 CSS; 仅用行内样式隐藏两个辅助元素
+function openTerminalInBlank() {
+    if (!activeSession || !activeSession.el) {
+        console.warn('当前没有可快照的终端会话');
+        return null;
+    }
+    const clone = activeSession.el.cloneNode(true);
+    clone.hidden = false;
+    clone.removeAttribute('hidden');
+    clone.querySelectorAll('.xterm-scroll-area, .xterm-helpers').forEach(function (el) {
+        el.style.display = 'none';
+    });
+    const win = window.open('about:blank', '_blank');
+    if (!win) {
+        console.warn('弹窗被浏览器拦截, 请允许本站弹出窗口后重试');
+        return null;
+    }
+    const html = '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8">'
+        + '<title>完整终端</title></head><body>'
+        + clone.outerHTML
+        + '</body></html>';
+    win.document.open();
+    win.document.write(html);
+    win.document.close();
+    return win;
+}
+
 // Code 页可调用的稳定接口
 window.rcTerm = {
     createSession: function (cmd) {
