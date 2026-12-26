@@ -10,6 +10,7 @@ import string
 import subprocess
 import tempfile
 import zipfile
+from urllib.parse import quote
 
 from flask import Blueprint, jsonify, render_template, request, send_file
 
@@ -374,7 +375,7 @@ def apiTerminal():
     if path is None:
         return jsonify({'error': 'path not found'}), 404
     cwd = path if os.path.isdir(path) else os.path.dirname(path)
-    return jsonify({'ok': True, 'cwd': cwd, 'url': '/terminal?cwd=' + request.host_url.rstrip('/') + cwd})
+    return jsonify({'ok': True, 'cwd': cwd, 'url': '/terminal?cwd=' + quote(cwd, safe='')})
 
 
 @files_bp.route(f'/{pluginID}/api/properties')
